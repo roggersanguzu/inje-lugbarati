@@ -1,0 +1,19 @@
+{
+  "generatedAt": "2026-07-20T08:34:41.470Z",
+  "policy": "Only sources with an explicit reusable license are imported. Copyright-only and unclear-license sites are excluded.",
+  "sources": [
+    {
+      "name": "PanLex Swadesh Corpora",
+      "license": "CC0-1.0",
+      "url": "https://dev.panlex.org/panlex-swadesh-corpus/",
+      "records": 93
+    },
+    {
+      "name": "English Wiktionary Lugbara",
+      "license": "CC-BY-SA-4.0",
+      "url": "https://en.wiktionary.org/wiki/Category:Lugbara_lemmas",
+      "records": 1
+    }
+  ],
+  "totalRecords": 94
+}

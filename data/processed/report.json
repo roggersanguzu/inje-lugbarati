@@ -1,0 +1,49 @@
+{
+  "generatedAt": "2026-07-20T08:40:53.317Z",
+  "sources": {
+    "data1.txt": {
+      "bytes": 3455502,
+      "rawLines": 2097,
+      "candidates": 60976
+    },
+    "data2.txt": {
+      "bytes": 2406239,
+      "rawLines": 49890,
+      "candidates": 55286
+    },
+    "data3.txt": {
+      "bytes": 20686,
+      "rawLines": 630,
+      "candidates": 863
+    },
+    "data4.txt": {
+      "bytes": 44280,
+      "rawLines": 3238,
+      "candidates": 3779
+    },
+    "licensed-online": {
+      "bytes": 19272,
+      "rawLines": 94,
+      "candidates": 94
+    }
+  },
+  "totals": {
+    "candidates": 120998,
+    "accepted": 76039,
+    "rejected": 4479,
+    "duplicates": 40480,
+    "train": 72364,
+    "evaluation": 3675,
+    "words": 797035
+  },
+  "rejectionReasons": {
+    "too_short": 4475,
+    "mixed_english": 4
+  },
+  "cautions": [
+    "data1 is a domain-heavy biblical corpus and must not dominate instruction tuning.",
+    "Monolingual text supports continued pretraining, not supervised chat fine-tuning by itself.",
+    "Native-speaker review is required before publishing evaluation claims.",
+    "Online data is restricted to explicitly reusable sources with recorded provenance."
+  ]
+}
