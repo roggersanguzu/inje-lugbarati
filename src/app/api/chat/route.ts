@@ -22,6 +22,7 @@ export const maxDuration = 60;
 
 const SUNBIRD_CHAT_URL = "https://api.sunbird.ai/tasks/chat/completions";
 const SUNBIRD_TRANSLATE_URL = "https://api.sunbird.ai/tasks/translate";
+const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
 const VERCEL_AI_GATEWAY_CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions";
 const VERCEL_AI_GATEWAY_RESPONSES_URL = "https://ai-gateway.vercel.sh/v1/responses";
 const responseCache = new Map<string, { expires: number; value: Record<string, unknown> }>();
@@ -73,6 +74,25 @@ async function chatRequest(
   safetyIdentifier?: string,
   enableWebSearch = false,
 ): Promise<ProviderResponse | null> {
+  const openRouterToken = process.env.OPENROUTER_API_KEY;
+  if (openRouterToken) {
+    try {
+      return await providerRequest(OPENROUTER_CHAT_URL, openRouterToken, {
+        ...body,
+        model: process.env.OPENROUTER_MODEL || "~google/gemini-flash-latest",
+        frequency_penalty: 0.35,
+        presence_penalty: 0.1,
+        repetition_penalty: 1.08,
+        // Current "latest" aliases may resolve to thinking models. Minimal
+        // reasoning preserves the output budget for the visible Lugbara reply.
+        reasoning: { effort: style === "deep" ? "low" : "minimal", exclude: true },
+        max_tokens: style === "brief" ? 300 : style === "deep" ? 1_000 : 600,
+      }, style === "deep" ? 30_000 : style === "brief" ? 10_000 : 16_000);
+    } catch (error) {
+      reportProviderFailure("OpenRouter reasoning path", error);
+    }
+  }
+
   const customUrl = process.env.ANGUZU_CHAT_URL;
   const customToken = process.env.ANGUZU_API_TOKEN;
   let advancedPathAttempted = false;
@@ -228,6 +248,7 @@ export async function POST(request: Request) {
     const translationToken = process.env.SUNBIRD_API_TOKEN ?? process.env.AUTH_TOKEN;
     const hasChatProvider = Boolean(
       (process.env.ANGUZU_CHAT_URL && process.env.ANGUZU_API_TOKEN)
+      || process.env.OPENROUTER_API_KEY
       || process.env.AI_GATEWAY_API_KEY
       || process.env.VERCEL_OIDC_TOKEN
       || translationToken,
@@ -261,6 +282,30 @@ export async function POST(request: Request) {
     const rawAnswer = responseText(completion);
     let answer = removeQueryEcho(cleanModelAnswer(rawAnswer), latest.content);
     let usedCorpusFallback = !answer;
+
+    // Give a capable provider one focused correction pass before discarding an
+    // otherwise useful answer. This fixes mixed-English and looping output at
+    // the source instead of showing the same generic corpus fallback repeatedly.
+    if (answer && (!isLikelyPureLugbara(answer) || hasSevereRepetition(answer))) {
+      const repair = await chatRequest({
+        model: "Sunbird/Sunflower-14B",
+        messages: [
+          ...requestMessages,
+          { role: "assistant", content: answer },
+          {
+            role: "user",
+            content: "Rewrite the previous answer once in clear, natural Lugbara only. Keep the meaning, remove every repeated idea, and do not explain the rewrite.",
+          },
+        ],
+        temperature: 0.12,
+        top_p: 0.75,
+        max_tokens: style === "brief" ? 120 : style === "deep" ? 320 : 220,
+      }, style, safetyIdentifier, false);
+      const repairedAnswer = removeQueryEcho(cleanModelAnswer(responseText(repair)), latest.content);
+      if (repairedAnswer && isLikelyPureLugbara(repairedAnswer) && !hasSevereRepetition(repairedAnswer)) {
+        answer = repairedAnswer;
+      }
+    }
 
     if (answer && !isLikelyPureLugbara(answer) && translationToken) {
       try {
