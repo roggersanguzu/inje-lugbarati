@@ -26,7 +26,7 @@ from transformers import (
 @dataclass
 class Config:
     model: str = "Sunbird/Sunflower-14B"
-    train_file: str = "data/processed/train.jsonl"
+    train_file: str = "data/training/train-balanced.jsonl"
     eval_file: str = "data/processed/eval.jsonl"
     output_dir: str = "artifacts/anguzu-lugbara-lora"
     max_length: int = 1024

@@ -12,6 +12,8 @@
     "data:audit": "node scripts/prepare-corpus.mjs --audit",
     "data:import-asjp": "node scripts/import-asjp.mjs",
     "data:import-online": "node scripts/import-online-lugbara.mjs",
+    "data:import-hf-aiko": "node scripts/import-hf-aiko-lugbara.mjs",
+    "training:prepare": "node scripts/prepare-training-data.mjs",
     "learning:promote": "node scripts/promote-community-learning.mjs",
     "test:agent": "node --test tests/*.test.mjs"
   },

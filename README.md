@@ -1,6 +1,6 @@
-# Anguzu
+# ANGUZU
 
-Anguzu is a Lugbarati-first conversational AI application grounded in the four
+ANGUZU is a Lugbarati-first conversational AI application grounded in the four
 local datasets. On Vercel it uses GPT-5.6 Terra for normal chat and GPT-5.6 Sol for
 deep mode through AI Gateway, while keeping the current Lugbara language service as
 translation, speech, and chat fallback. It includes corpus cleaning, BM25 retrieval,
@@ -17,12 +17,13 @@ Lugbara speech playback. Answers remain silent until the listen button is clicke
 ```bash
 npm install
 npm run data:import-online
+npm run data:import-hf-aiko
 npm run data:prepare
 copy .env.example .env.local
 npm run dev
 ```
 
-Open `http://localhost:3000`. Without a language-service token Anguzu runs in a
+Open `http://localhost:3000`. Without a language-service token ANGUZU runs in a
 limited local/corpus mode, which makes the interface and grounding pipeline testable offline.
 For generative chat and voice, create a token at `https://api.sunbird.ai/tokens`
 and set `SUNBIRD_API_TOKEN` in `.env.local`.
@@ -32,7 +33,7 @@ and set `SUNBIRD_API_TOKEN` in `.env.local`.
 1. `scripts/prepare-corpus.mjs` normalizes, quality-scores, deduplicates, and splits
    all four source files without changing them.
 2. `/api/chat` retrieves relevant Lugbarati passages using the current message and
-   recent conversation context, then sends them with Anguzu's Lugbarati-only contract.
+   recent conversation context, then sends them with ANGUZU's Lugbarati-only contract.
 3. Retrieval uses quality-weighted BM25 ranking, near-duplicate suppression, source
    diversity, and a cached inverted index rather than rescanning the full corpus.
    Its search fold understands straight, curly, or missing apostrophes, omitted tone
@@ -58,8 +59,8 @@ The health endpoint is `GET /api/health`.
 
 ## Daily community learning
 
-The “Anguzu imba” setting is off by default. If a person explicitly enables it,
-Anguzu anonymously queues their prompt and response. Obvious email addresses, phone
+The “ANGUZU imba” setting is off by default. If a person explicitly enables it,
+ANGUZU anonymously queues their prompt and response. Obvious email addresses, phone
 numbers, credentials, card numbers, and other sensitive-looking content are not stored.
 Queued model answers are never promoted as facts. Run this command daily:
 
@@ -86,10 +87,14 @@ continued pretraining, not invented question/answer fine-tuning. A reproducible
 ```bash
 python -m venv .venv
 pip install -r training/requirements.txt
+npm run training:prepare
 python training/continued_pretrain.py
 ```
 
-Run it on a CUDA Linux machine with sufficient VRAM after accepting the gated
+The preparation step keeps all eligible non-Bible sources and deterministically
+caps the Bible-heavy source at 15% of the training mixture. Retrieval-only sources
+with unclear training rights are excluded. Run training on a CUDA Linux machine
+with sufficient VRAM after accepting the gated
 Sunflower model terms. Do not deploy the adapter until Lugbara-speaking reviewers
 compare it against the base model on a separately authored evaluation set.
 
@@ -118,3 +123,12 @@ content, duplicated Bible text, and unreviewed jailbreak data are excluded.
 This corpus works without another API key. For optional live web grounding on weak
 retrieval or Deep mode, set `ANGUZU_WEB_SEARCH=true` on Vercel. That uses AI Gateway's
 web-search tool and can create per-search charges, so it is disabled by default.
+
+The pinned Hugging Face importer adds filtered retrieval pairs from
+`AikoGraphics/LugbaraDictionary`. It keeps direct Lugbara translations and
+structurally valid lowercase headwords while excluding religious material,
+promotional text, proper names, numbered entries, malformed rows, and duplicates.
+Because the publisher declares only a generic `cc` tag rather than a specific
+Creative Commons variant, the records remain attributed and retrieval-only; they
+are not silently added to model-training files. Rebuild them with
+`npm run data:import-hf-aiko` and inspect the generated audit report before use.

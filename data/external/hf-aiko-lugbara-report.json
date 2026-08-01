@@ -1,0 +1,22 @@
+{
+  "generatedAt": "2026-08-01T10:48:05.516Z",
+  "dataset": "AikoGraphics/LugbaraDictionary",
+  "revision": "dd9b28dcef1ee3717a54c036bd7f4f6722f16281",
+  "sourceFiles": [
+    "Lugbara to English Translations by Aiko.csv",
+    "Aiko's Lugbara Dictionary (since 2016).txt"
+  ],
+  "sourceSha256": {
+    "Lugbara to English Translations by Aiko.csv": "cb8d5fc67a618ef66fa0798045219a0b27f33d63b42b63ba26995eff5b048d7b",
+    "Aiko's Lugbara Dictionary (since 2016).txt": "f8782a42c8f1099321501885026235d67c15aed26c131b34751cd01dbb632d2f"
+  },
+  "license": "cc (as declared in Hugging Face metadata; exact CC variant unspecified)",
+  "accepted": 3304,
+  "rejected": {
+    "religious": 60,
+    "proper_or_numbered": 796,
+    "promotional": 11,
+    "duplicate": 5
+  },
+  "policy": "Retrieval pairs only; religious, promotional, malformed, English-left, proper-name, numbered, and duplicate rows excluded. Direct translations have higher confidence than parsed headwords."
+}

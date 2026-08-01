@@ -9,7 +9,9 @@ import {
   hasSevereRepetition,
   fallbackAnswer,
   isLikelyPureLugbara,
+  hasGenericDeflection,
   MAX_USER_MESSAGE_CHARS,
+  needsCurrentWorldKnowledge,
   removeQueryEcho,
   retrieve,
   ResponseStyle,
@@ -26,6 +28,8 @@ const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
 const VERCEL_AI_GATEWAY_CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions";
 const VERCEL_AI_GATEWAY_RESPONSES_URL = "https://ai-gateway.vercel.sh/v1/responses";
 const responseCache = new Map<string, { expires: number; value: Record<string, unknown> }>();
+let gatewayWebDisabledUntil = 0;
+let openRouterWebDisabledUntil = 0;
 
 type ProviderResponse = Record<string, unknown>;
 
@@ -74,7 +78,63 @@ async function chatRequest(
   safetyIdentifier?: string,
   enableWebSearch = false,
 ): Promise<ProviderResponse | null> {
+  const gatewayToken = process.env.AI_GATEWAY_API_KEY ?? process.env.VERCEL_OIDC_TOKEN;
   const openRouterToken = process.env.OPENROUTER_API_KEY;
+  // A language-specialized model cannot know live events. Ground current/world
+  // questions first, then validate/translate the grounded result below.
+  if (enableWebSearch && gatewayToken && Date.now() >= gatewayWebDisabledUntil) {
+    try {
+      const response = await providerRequest(VERCEL_AI_GATEWAY_RESPONSES_URL, gatewayToken, {
+        model: "openai/gpt-5.6-sol",
+        input: body.messages,
+        tools: [{ type: "web_search" }],
+        reasoning: { effort: style === "deep" ? "medium" : "low" },
+        max_output_tokens: style === "brief" ? 700 : style === "deep" ? 2200 : 1200,
+        ...(safetyIdentifier ? { safety_identifier: safetyIdentifier } : {}),
+      }, style === "deep" ? 35_000 : 22_000);
+      return { ...response, anguzuWebSearchUsed: true };
+    } catch (error) {
+      reportProviderFailure("grounded web reasoning path", error);
+      if (error instanceof ProviderRequestError && [401, 402, 403].includes(error.status ?? 0)) {
+        gatewayWebDisabledUntil = Date.now() + 60 * 60_000;
+      }
+    }
+  }
+
+  if (enableWebSearch && openRouterToken && Date.now() >= openRouterWebDisabledUntil) {
+    try {
+      const response = await providerRequest(OPENROUTER_CHAT_URL, openRouterToken, {
+        ...body,
+        model: process.env.OPENROUTER_MODEL || "~google/gemini-flash-latest",
+        plugins: [{ id: "web", engine: "exa", max_results: 5 }],
+        reasoning: { effort: style === "deep" ? "low" : "minimal", exclude: true },
+        max_tokens: style === "brief" ? 500 : style === "deep" ? 1_400 : 900,
+      }, style === "deep" ? 35_000 : 22_000);
+      return { ...response, anguzuWebSearchUsed: true };
+    } catch (error) {
+      reportProviderFailure("OpenRouter grounded web path", error);
+      if (error instanceof ProviderRequestError && [401, 402, 403].includes(error.status ?? 0)) {
+        openRouterWebDisabledUntil = Date.now() + 60 * 60_000;
+      }
+    }
+  }
+
+  // Prefer the provider trained specifically for Lugbara. Generic multilingual
+  // models can reason well but often produce fluent-looking invented Lugbara.
+  const lugbaraToken = process.env.SUNBIRD_API_TOKEN ?? process.env.AUTH_TOKEN;
+  if (lugbaraToken) {
+    try {
+      return await providerRequest(
+        SUNBIRD_CHAT_URL,
+        lugbaraToken,
+        { ...body, model: "sunflower-14b" },
+        style === "deep" ? 18_000 : style === "brief" ? 8_000 : 12_000,
+      );
+    } catch (error) {
+      reportProviderFailure("Lugbara generation path", error);
+    }
+  }
+
   if (openRouterToken) {
     try {
       return await providerRequest(OPENROUTER_CHAT_URL, openRouterToken, {
@@ -108,24 +168,8 @@ async function chatRequest(
     }
   }
 
-  const gatewayToken = process.env.AI_GATEWAY_API_KEY ?? process.env.VERCEL_OIDC_TOKEN;
   if (gatewayToken) {
     advancedPathAttempted = true;
-    if (enableWebSearch) {
-      try {
-        const response = await providerRequest(VERCEL_AI_GATEWAY_RESPONSES_URL, gatewayToken, {
-          model: "openai/gpt-5.6-sol",
-          input: body.messages,
-          tools: [{ type: "web_search" }],
-          reasoning: { effort: style === "deep" ? "medium" : "low" },
-          max_output_tokens: style === "brief" ? 500 : style === "deep" ? 2000 : 1000,
-          ...(safetyIdentifier ? { safety_identifier: safetyIdentifier } : {}),
-        }, style === "deep" ? 30_000 : 16_000);
-        return { ...response, anguzuWebSearchUsed: true };
-      } catch (error) {
-        reportProviderFailure("grounded web reasoning path", error);
-      }
-    }
     try {
       const { temperature: _temperature, top_p: _topP, max_tokens: _maxTokens, ...gatewayBody } = body;
       void _temperature;
@@ -145,19 +189,7 @@ async function chatRequest(
   // Once an advanced path was attempted, return to the local corpus instead of
   // stacking another remote wait onto an already slow request.
   if (advancedPathAttempted) return null;
-  const fallbackToken = process.env.SUNBIRD_API_TOKEN ?? process.env.AUTH_TOKEN;
-  if (!fallbackToken) return null;
-  try {
-    return await providerRequest(
-      SUNBIRD_CHAT_URL,
-      fallbackToken,
-      { ...body, model: "Sunbird/Sunflower-14B" },
-      5_500,
-    );
-  } catch (error) {
-    reportProviderFailure("Lugbara generation path", error);
-    return null;
-  }
+  return null;
 }
 
 function responseText(completion: ProviderResponse | null) {
@@ -212,6 +244,7 @@ export async function POST(request: Request) {
       ? (body.options?.style as ResponseStyle)
       : "balanced";
     const learnFromMe = body.options?.learnFromMe === true;
+    const currentWorldQuestion = needsCurrentWorldKnowledge(latest.content);
     const safetyIdentifier = typeof body.options?.safetyIdentifier === "string" && body.options.safetyIdentifier
       ? createHash("sha256").update(body.options.safetyIdentifier.slice(0, 128)).digest("hex")
       : undefined;
@@ -224,7 +257,7 @@ export async function POST(request: Request) {
     const cacheHash = createHash("sha256").update(style);
     for (const { role, content } of messages) cacheHash.update(`\u0000${role}\u0000${content}`);
     const cacheKey = cacheHash.digest("hex");
-    const cached = responseCache.get(cacheKey);
+    const cached = currentWorldQuestion ? undefined : responseCache.get(cacheKey);
     if (cached && cached.expires > Date.now()) {
       rememberIfAllowed(learnFromMe, latest.content, String(cached.value.message ?? ""));
       return NextResponse.json({ ...cached.value, cached: true, timing: { retrievalMs: 0, totalMs: Math.round(performance.now() - startedAt) } });
@@ -270,10 +303,11 @@ export async function POST(request: Request) {
     // Live web grounding is explicitly opt-in because providers charge per
     // search. It is only used when local evidence is weak or deep mode asks for
     // broader research; normal questions stay fast and corpus-first.
-    const enableWebSearch = process.env.ANGUZU_WEB_SEARCH === "true"
-      && (style === "deep" || !passages.length || (passages[0]?.score ?? 0) < 1.2);
+    const liveWebEnabled = process.env.ANGUZU_LIVE_WEB === "true";
+    const enableWebSearch = (currentWorldQuestion && liveWebEnabled) || (process.env.ANGUZU_WEB_SEARCH === "true"
+      && (style === "deep" || !passages.length || (passages[0]?.score ?? 0) < 1.2));
     const completion = await chatRequest({
-      model: "Sunbird/Sunflower-14B",
+      model: "sunflower-14b",
       messages: requestMessages,
       temperature: style === "deep" ? 0.28 : 0.18,
       top_p: 0.82,
@@ -286,15 +320,15 @@ export async function POST(request: Request) {
     // Give a capable provider one focused correction pass before discarding an
     // otherwise useful answer. This fixes mixed-English and looping output at
     // the source instead of showing the same generic corpus fallback repeatedly.
-    if (answer && (!isLikelyPureLugbara(answer) || hasSevereRepetition(answer))) {
+    if (answer && (!isLikelyPureLugbara(answer) || hasSevereRepetition(answer) || hasGenericDeflection(answer))) {
       const repair = await chatRequest({
-        model: "Sunbird/Sunflower-14B",
+        model: "sunflower-14b",
         messages: [
           ...requestMessages,
           { role: "assistant", content: answer },
           {
             role: "user",
-            content: "Rewrite the previous answer once in clear, natural Lugbara only. Keep the meaning, remove every repeated idea, and do not explain the rewrite.",
+            content: "Rewrite the previous answer once in clear, natural Lugbara only. Answer the exact task in the first sentence. Preserve concrete names, dates, numbers, and facts. Remove vague advice, generic filler, and repetition. Do not explain the rewrite.",
           },
         ],
         temperature: 0.12,
@@ -339,8 +373,10 @@ export async function POST(request: Request) {
         totalMs: Math.round(performance.now() - startedAt),
       },
     };
-    responseCache.set(cacheKey, { expires: Date.now() + 30 * 60_000, value });
-    if (responseCache.size > 100) responseCache.delete(responseCache.keys().next().value!);
+    if (!currentWorldQuestion) {
+      responseCache.set(cacheKey, { expires: Date.now() + 30 * 60_000, value });
+      if (responseCache.size > 100) responseCache.delete(responseCache.keys().next().value!);
+    }
     rememberIfAllowed(learnFromMe, latest.content, answer);
     return NextResponse.json(value);
   } catch (error) {

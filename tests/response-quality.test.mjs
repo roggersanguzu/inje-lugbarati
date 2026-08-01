@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildRetrievalQuery,
+  buildSystemPrompt,
   cleanModelAnswer,
   fallbackAnswer,
   fastIntentAnswer,
   hasSevereRepetition,
+  isLikelyPureLugbara,
+  isReligiousQuery,
+  needsCurrentWorldKnowledge,
+  hasGenericDeflection,
   normalizeLugbaraSearchText,
   removeQueryEcho,
   retrieve,
@@ -21,6 +26,48 @@ test("detects repeated numbered answers and repeated phrases", () => {
 test("keeps distinct lists and removes provider branding", () => {
   assert.equal(hasSevereRepetition("1. Iyi ovu afa. 2. Aci ovu afa. 3. Etu ovu afa."), false);
   assert.doesNotMatch(cleanModelAnswer("Anguzu Sunflower ni gamvata fe."), /Sunbird|Sunflower/i);
+  assert.equal(cleanModelAnswer("Arua—Uganda ma city ni."), "Arua, Uganda ma city ni.");
+});
+
+test("system prompt enforces modern domain-aware Anguzu behavior", () => {
+  const prompt = buildSystemPrompt([], "balanced");
+  assert.match(prompt, /You are Anguzu/);
+  assert.match(prompt, /everyday, technical, cultural, or religious/);
+  assert.match(prompt, /Actively suppress archaic/);
+  assert.match(prompt, /\[LEARNED\]/);
+  assert.match(prompt, /not permanently learned/i);
+  assert.match(prompt, /word, spelling, translation, or usage/);
+  assert.match(prompt, /wording for speech or voice/);
+  assert.match(prompt, /Never emit irrelevant training fragments/);
+  assert.match(prompt, /Current date: \d{4}-\d{2}-\d{2}/);
+  assert.match(prompt, /previous term, election winner, member-elect/);
+});
+
+test("ordinary retrieval excludes the Bible-heavy corpus", async () => {
+  const passages = await retrieve("Arua Uganda ma azi ma dri e'yo fe.", 6);
+  assert.ok(passages.length > 0);
+  assert.ok(passages.every((passage) => passage.source !== "data1.txt"));
+});
+
+test("religious routing is explicit and retains religious evidence", async () => {
+  assert.equal(isReligiousQuery("Yesu ma dri e'yo fe."), true);
+  assert.equal(isReligiousQuery("Arua ma dri e'yo fe."), false);
+  const passages = await retrieve("Yesu Petero ma dri", 6);
+  assert.ok(passages.some((passage) => passage.source === "data1.txt"));
+});
+
+test("language validation requires positive Lugbara evidence", () => {
+  assert.equal(isLikelyPureLugbara("Zorpa kalenti vuxar mendo palika toren."), false);
+  assert.equal(isLikelyPureLugbara("Eri ovu afa onyiru Lugbarati niri."), true);
+});
+
+test("current world questions route to grounding and generic deflections are detected", () => {
+  assert.equal(needsCurrentWorldKnowledge("What is the latest Uganda election update today?"), true);
+  assert.equal(needsCurrentWorldKnowledge("Afa computer omve Lugbarati ngoni?"), false);
+  assert.equal(needsCurrentWorldKnowledge("Arua ma education ma dri e'yo fe."), true);
+  assert.equal(needsCurrentWorldKnowledge("Uganda ma agriculture ma dri e'yo fe."), true);
+  assert.equal(hasGenericDeflection("Ma e'yo nderi ni kililiru ku."), true);
+  assert.equal(hasGenericDeflection("Arua ovu Uganda amve otupiri alia."), false);
 });
 
 test("removes sentence-level question echoes", () => {
@@ -75,6 +122,14 @@ test("licensed online lexicon participates in retrieval", async () => {
   assert.ok(passages.some((passage) => passage.source.includes("PanLex")));
 });
 
+test("filtered Aiko Hugging Face translations participate in retrieval", async () => {
+  const passages = await retrieve("How do I say I have refused already", 6);
+  const aiko = passages.find((passage) => passage.source.includes("Aiko's Lugbara Dictionary"));
+  assert.ok(aiko);
+  assert.match(aiko.text, /A ga 'bo!/);
+  assert.doesNotMatch(aiko.text, /GOD|JESUS|MUNGU|YESU/i);
+});
+
 test("local knowledge answers common Lugbara questions directly", () => {
   const arua = fastIntentAnswer("Arua i ngoa?");
   assert.match(arua, /Arua.*Uganda.*West Nile/);
@@ -91,12 +146,12 @@ test("local knowledge answers common Lugbara questions directly", () => {
   assert.match(followUp, /kilometre 520/);
 });
 
-test("corpus fallback returns retrieved evidence instead of a repeated apology", () => {
+test("corpus fallback does not present an unrelated passage as an answer", () => {
   const answer = fallbackAnswer("E'yo azi", [
     { text: "Afa azi Lugbarati niri ovu do.", source: "test", quality: 0.98, score: 4.2 },
   ]);
-  assert.match(answer, /Afa azi Lugbarati niri ovu do/);
-  assert.doesNotMatch(answer, /Ma afa aza isule/);
+  assert.doesNotMatch(answer, /Afa azi Lugbarati niri ovu do/);
+  assert.match(answer, /kililiru ku/);
 });
 
 test("corpus fallback answers licensed lexicon questions directly", () => {

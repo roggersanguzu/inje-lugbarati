@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const token = process.env.SUNBIRD_API_TOKEN ?? process.env.AUTH_TOKEN;
@@ -22,7 +22,7 @@ export async function POST(request: Request) {
       method: "POST",
       headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
       body: outgoing,
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(45_000),
     });
     const result = await response.json().catch(() => ({})) as Record<string, unknown>;
     if (!response.ok) {

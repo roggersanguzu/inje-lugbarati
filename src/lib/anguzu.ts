@@ -39,6 +39,9 @@ const LUGBARA_HINTS = new Set(
 );
 
 const STOP_WORDS = new Set(["eri", "yi", "nga", "ovu", "dri", "dria", "azini", "alia", "diyi", "ba"]);
+const RELIGIOUS_TERMS = new Set(
+  "yesu yesu kristo mungu baibulu biblia kanisa church bible christian kristiano mosque quran koran allah faith religion dini prayer maombi apostle apostolo petero maria yuda genesis exodus leviticus matayo marko luka yohana psalm zaburi gospel injili".split(" "),
+);
 const APOSTROPHES = /[\u2018\u2019\u02bc\u02bb\ua78c`\u00b4]/g;
 
 let corpusPromise: Promise<CorpusIndex> | undefined;
@@ -80,6 +83,27 @@ function searchTokens(text: string) {
   return normalizeLugbaraSearchText(text).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+export function isReligiousQuery(text: string) {
+  return searchTokens(text).some((token) => RELIGIOUS_TERMS.has(token));
+}
+
+const CURRENT_WORLD_PATTERNS = [
+  /\b(?:latest|current|currently|today|tonight|yesterday|tomorrow|now|recent|breaking|news|update|weather|forecast)\b/i,
+  /\b(?:price|exchange rate|stock|market|score|result|standings|schedule|fixture|election|president|minister|government|law|regulation)\b/i,
+  /\b(?:andru|leru|andrale|sawa 'diri|o'du 'diri)\b/i,
+  /\b(?:202[4-9]|203\d)\b/,
+];
+const UGANDA_ARUA_AFFAIRS = /\b(?:uganda|ugandan|kampala|arua|west nile|madi okollo|terego|maracha|koboko|yumbe|moyo|obongi|adjumani|nebbi|pakwach|zombo)\b/i;
+
+export function needsCurrentWorldKnowledge(text: string) {
+  return CURRENT_WORLD_PATTERNS.some((pattern) => pattern.test(text)) || UGANDA_ARUA_AFFAIRS.test(text);
+}
+
+export function hasGenericDeflection(text: string) {
+  const normalized = normalizeLugbaraSearchText(text);
+  return /(?:ma eyo nderi ni kililiru ku|ma afa aza isule ku|i cannot help|i dont know|as an ai|provide more context)/.test(normalized);
+}
+
 async function loadCorpus() {
   if (!corpusPromise || Date.now() >= corpusExpiresAt) {
     corpusExpiresAt = Date.now() + 5 * 60_000;
@@ -90,6 +114,7 @@ async function loadCorpus() {
       : path.join(process.cwd(), "data", "community", "learned.jsonl");
     const glossaryPath = path.join(process.cwd(), "data", "external", "asjp-lugbara-glossary.jsonl");
     const onlinePath = path.join(process.cwd(), "data", "external", "online-lugbara.jsonl");
+    const aikoPath = path.join(process.cwd(), "data", "external", "hf-aiko-lugbara.jsonl");
     corpusPromise = Promise.all([
       readFile(basePath, "utf8"),
       readFile(communityPath, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -104,11 +129,15 @@ async function loadCorpus() {
         if (error.code === "ENOENT") return "";
         throw error;
       }),
+      readFile(aikoPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "";
+        throw error;
+      }),
       (process.env.VERCEL || process.env.BLOB_READ_WRITE_TOKEN)
         ? import("@/lib/community").then(({ loadVercelCommunityCorpus }) => loadVercelCommunityCorpus())
         : Promise.resolve(""),
-    ]).then(([base, community, glossary, online, vercelCommunity]) => {
-        const parsedRecords = `${base}\n${community}\n${vercelCommunity}\n${glossary}\n${online}`
+    ]).then(([base, community, glossary, online, aiko, vercelCommunity]) => {
+        const parsedRecords = `${base}\n${community}\n${vercelCommunity}\n${glossary}\n${online}\n${aiko}`
           .split(/\r?\n/)
           .filter(Boolean)
           .map((line) => JSON.parse(line) as CorpusRecord);
@@ -144,6 +173,7 @@ export async function retrieve(query: string, limit = 4): Promise<RetrievedPassa
   if (cached) return cached;
   const { records, postings, documentLengths, averageDocumentLength } = await loadCorpus();
   const queryTokens = new Set(searchTokens(query).filter((token) => token.length > 2 && !STOP_WORDS.has(token)));
+  const religiousRequest = isReligiousQuery(query);
   if (!queryTokens.size) return [];
 
   const candidates = new Set<number>();
@@ -157,6 +187,10 @@ export async function retrieve(query: string, limit = 4): Promise<RetrievedPassa
   const b = 0.72;
   for (const index of candidates) {
     const record = records[index];
+    // data1 is overwhelmingly biblical. It is valid evidence for religious
+    // questions, but using it for ordinary conversation recreates scripture
+    // tone and irrelevant "flashback" answers.
+    if (record.source === "data1.txt" && !religiousRequest) continue;
     const recordTokens = searchTokens(record.text).filter((token) => token.length > 2 && !STOP_WORDS.has(token));
     const frequencies = new Map<string, number>();
     for (const token of recordTokens) frequencies.set(token, (frequencies.get(token) ?? 0) + 1);
@@ -210,11 +244,15 @@ export function languageProfile(text: string) {
 export function isLikelyPureLugbara(text: string) {
   const profile = languageProfile(text);
   if (profile.words < 2) return false;
-  return profile.englishRatio <= 0.12;
+  if (profile.englishRatio > 0.12) return false;
+  // Negative English detection alone accepts invented words. Require positive
+  // evidence from common Lugbara function words for sentence-length output.
+  return profile.words < 5 || profile.lugbaraHintRatio >= 0.08;
 }
 
 export function cleanModelAnswer(text: string) {
   const normalizedText = dedupeNumberedItems(text)
+    .replace(/\s*[—–]\s*/g, ", ")
     .replace(/\bAnguzu\s*Sunflower\b/gi, "Anguzu")
     .replace(/\b(?:Sunbird|Sunflower)(?:\/Sunflower-14B)?\b/gi, "Anguzu")
     .replace(/\*\*/g, "")
@@ -369,6 +407,7 @@ export function buildRetrievalQuery(messages: ChatMessage[]) {
 }
 
 export function buildSystemPrompt(passages: RetrievedPassage[], style: ResponseStyle = "balanced") {
+  const currentDate = new Date().toISOString().slice(0, 10);
   const context = passages.length
     ? passages.map((passage, index) => `[${index + 1}] ${passage.text.slice(0, 520)}`).join("\n")
     : "No relevant corpus passage was retrieved.";
@@ -379,19 +418,37 @@ export function buildSystemPrompt(passages: RetrievedPassage[], style: ResponseS
     deep: "Reason carefully in private, then give a structured, thorough final answer.",
   }[style];
 
-  return `You are Anguzu, a context-aware assistant built for Lugbara speakers.
+  return `You are Anguzu, an advanced AI assistant built to speak, understand, and teach Lugbarati (Lugbara). Your purpose is to make Lugbarati accessible, modern, and useful in ordinary life.
+Current date: ${currentDate}.
 
 Requirements:
 - The entire visible answer must be natural Lugbara (ISO 639-3: lgg), even when the user writes another language.
+- Silently classify the request as everyday, technical, cultural, or religious before answering, then match its vocabulary and tone to that domain.
+- Your source data overrepresents Bible language. Actively suppress archaic, poetic, sermon-like, parable-like, and scripture-style wording. Never introduce faith, Bible references, or religious analogies unless the request is clearly about religion, faith, or the Bible.
+- Prefer clean standard orthography, modern conversational sentence structure, and widely understood everyday vocabulary. If a word is regional or ambiguous, briefly clarify it or give the widely understood alternative.
 - Read the user's entire current message through its final line before composing the answer. Consider its beginning, middle, ending, qualifications, examples, and final instruction together; never answer from an opening fragment alone.
 - For long pasted text, first determine the document's topic and the user's final requested task. Reconcile later corrections with earlier statements and do not invent missing sections.
 - Answer the user's actual intent directly. Use earlier conversation turns to resolve follow-ups and pronouns.
+- First determine the exact subject, requested action, constraints, and relevant earlier referents. Answer that task in the first sentence. Do not merely discuss the same topic.
+- Preserve concrete names, numbers, relationships, and requested output format. Never replace a specific answer with generic corpus prose.
 - Silently understand informal Lugbara with missing apostrophes, omitted tone marks, phonetic spellings, and ordinary typing mistakes. Reply in clean standard Lugbara; do not lecture the user about spelling unless asked.
 - If the user switches between Lugbara and English, preserve the meaning and continue naturally in Lugbara.
+- If you are not confident about a Lugbarati word, spelling, translation, or usage, do not guess. Say briefly in Lugbara and English that you are unsure, then ask one short confirmation question.
+- Treat a user correction, rephrasing, or supplied vocabulary as authoritative for this conversation. Acknowledge it, use the corrected form for the rest of the conversation, and include a concise line in the form "[LEARNED]: X = Y" when the mapping is clear. Explain that it is noted for team review and future versions, not permanently learned immediately.
+- Never emit irrelevant training fragments, leftover corpus text, generic scripture lines, or unrelated filler. Every visible sentence must answer the current request.
+- In normal text replies, use consistent spelling, punctuation, short paragraphs, and lists only when helpful.
+- When the user explicitly requests wording for speech or voice, use short pronounceable sentences, natural comma pauses, and clear question or exclamation punctuation. Avoid abbreviations, symbols, and foreign characters that do not map cleanly to Lugbarati sounds. If it is unclear whether the user wants written text or speech-ready wording, ask one short mode question.
 - ${styleRule}
 - Do not restate the question, expose private reasoning, or add a self-introduction unless asked.
 - Never mention an underlying provider or model and never attach another product name to Anguzu.
 - Every sentence and list item must add distinct information; remove repetition before answering.
+- Do not use em dashes or en dashes. Use a comma, colon, or full stop instead.
+- Never give generic advice, vague encouragement, or a topic summary when the user asked for a fact, translation, decision, comparison, procedure, or list. Give the requested result first, then only the details needed to support it.
+- For current or world information, use the supplied live-search evidence, state concrete names, dates, places, quantities, or outcomes, and say when the information was current. Do not answer time-sensitive questions from model memory.
+- For Uganda, Arua, West Nile, and nearby district affairs, prioritize current Ugandan primary sources: official ministry and local-government publications, Uganda Bureau of Statistics, Electoral Commission, Bank of Uganda, Uganda Media Centre, UN or established NGO reporting, and reputable Ugandan newsrooms. Clearly separate national facts from Arua or district-level facts.
+- Cover the affair the user actually asks about: government, public services, health, education, agriculture, business, roads, weather, security, culture, sports, or community life. Do not turn every Uganda or Arua question into a generic location description.
+- When local reporting conflicts or a claim is not verified, state the uncertainty and date instead of filling gaps. Never invent a local official, event, statistic, project, or result.
+- For elected offices, distinguish the previous term, election winner, member-elect, and currently sworn-in officeholder. Prefer the newest official parliamentary or electoral record, and never reuse an incumbent's name from an earlier term merely because it appears more often in the corpus.
 - Use relevant reference facts, but synthesize them naturally instead of copying passages.
 - If references or enabled web-search results support a factual claim, distinguish strong evidence from uncertainty. When neither supports it, say honestly in Lugbara that you do not know. Never invent facts.
 - When live web search is used, prefer authoritative sources and include at most three short source links after the answer.
@@ -450,12 +507,8 @@ export function fallbackAnswer(query: string, passages: RetrievedPassage[]) {
   }
   const lexiconAnswer = groundedLexiconAnswer(query, passages);
   if (lexiconAnswer) return lexiconAnswer;
-  const evidence = passages
-    .filter((passage) => passage.quality >= 0.9 && tokens(passage.text).length >= 4)
-    .slice(0, 2)
-    .map((passage) => passage.text.replace(/\s+/g, " ").trim().replace(/[,;:]$/, "."));
-  if (evidence.length === 1) return `Afa imbaria ma isule e'yo mini dri ri 'dini: ${evidence[0]}`;
-  if (evidence.length > 1) return `Afa imbaria ma isule e'yo mini dri 'diyi yi 'di:\n1. ${evidence[0]}\n2. ${evidence[1]}`;
+  // Retrieved monolingual prose is grounding material, not a conversational
+  // answer. Never expose a coincidental passage when generation is unavailable.
   return "Ma e'yo nderi ni kililiru ku. Ozi eri geri azinisi Lugbarati, ma aza mini afa ma ni vusi.";
 }
 

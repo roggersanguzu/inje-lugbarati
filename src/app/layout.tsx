@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Anguzu | Lugbarati AI",
-  description: "Anguzu ovu AI aza Lugbarati alatararu.",
+  title: "ANGUZU | Lugbarati AI",
+  description: "ANGUZU ovu AI aza Lugbarati alatararu.",
 };
 
 export default function RootLayout({

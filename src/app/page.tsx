@@ -130,6 +130,12 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
         <path d="m19 15 .6 1.8 1.4.7-1.4.7L19 20l-.6-1.8-1.4-.7 1.4-.7L19 15Z" />
       </>
     ),
+    world: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21M12 3C9.5 5.5 8.2 8.5 8.2 12S9.5 18.5 12 21" />
+      </>
+    ),
     check: <path d="m5 12 4 4L19 6" />,
     chevron: <path d="m9 18 6-6-6-6" />,
   };
@@ -377,13 +383,16 @@ export default function Home() {
   async function speak(text: string) {
     if (audioBusy) return;
     setAudioBusy(true);
-    setNotice("Anguzu o'duko ede...");
+    setNotice("ANGUZU o'duko ede...");
     try {
       const response = await fetch("/api/speech", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
+      if (response.status === 204 && response.headers.get("X-Anguzu-Speech-Fallback") === "browser") {
+        throw new Error("BROWSER_SPEECH_FALLBACK");
+      }
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new Error(data.error || "O'duko isuni ku.");
@@ -412,9 +421,29 @@ export default function Home() {
     } catch (error) {
       try {
         if (!("speechSynthesis" in window)) throw error;
+        let availableVoices = window.speechSynthesis.getVoices();
+        if (!availableVoices.length) {
+          await new Promise<void>((resolve) => {
+            const timer = window.setTimeout(resolve, 700);
+            window.speechSynthesis.addEventListener("voiceschanged", () => {
+              window.clearTimeout(timer);
+              resolve();
+            }, { once: true });
+          });
+          availableVoices = window.speechSynthesis.getVoices();
+        }
+        const lugbaraVoice = availableVoices.find((voice) => /^(?:lgg)(?:-|$)/i.test(voice.lang));
+        const africanVoice = availableVoices.find((voice) =>
+          /^(?:en-(?:UG|KE|ZA|NG|GH|TZ)|sw-(?:UG|KE|TZ))(?:-|$)?/i.test(voice.lang)
+          || /(?:Uganda|Kenya|Tanzania|South Africa|Nigeria|Ghana|Swahili)/i.test(voice.name),
+        );
+        const selectedVoice = lugbaraVoice ?? africanVoice ?? availableVoices[0];
+        if (!selectedVoice) throw error;
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = "lgg-UG";
-        utterance.rate = 0.92;
+        utterance.lang = lugbaraVoice ? "lgg-UG" : selectedVoice.lang;
+        utterance.voice = selectedVoice;
+        utterance.rate = 0.82;
+        utterance.pitch = 0.82;
         utterance.onend = () => setAudioBusy(false);
         utterance.onerror = () => {
           setAudioBusy(false);
@@ -443,7 +472,14 @@ export default function Home() {
       ) {
         throw new Error("Browser mini ni o'duko 'du ku.");
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       const preferredMimeType = [
         "audio/webm;codecs=opus",
         "audio/mp4",
@@ -465,7 +501,7 @@ export default function Home() {
       };
       recorder.onstop = async () => {
         stream.getTracks().forEach((track) => track.stop());
-        setNotice("Anguzu o'duko eri...");
+        setNotice("ANGUZU o'duko eri...");
         const mimeType = recorder.mimeType || preferredMimeType || "audio/webm";
         const extension = mimeType.includes("mp4")
           ? "m4a"
@@ -513,7 +549,7 @@ export default function Home() {
       : loadingSeconds < 7
         ? "Afa azo..."
         : loadingSeconds < 18
-          ? "Anguzu egata..."
+          ? "ANGUZU egata..."
           : "Gamvata Lugbarati niri e'da...";
   const styleNames: Record<Style, string> = {
     brief: "Andizaru",
@@ -531,7 +567,7 @@ export default function Home() {
         <div className="side-head">
           <div className="side-brand">
             <Logo small />
-            <strong>Anguzu</strong>
+            <strong>ANGUZU</strong>
           </div>
           <button
             className="ghost-button mobile-only"
@@ -590,7 +626,7 @@ export default function Home() {
           >
             <span className="profile-avatar">A</span>
             <span>
-              <strong>Anguzu</strong>
+              <strong>ANGUZU</strong>
               <small>Lugbarati AI</small>
             </span>
             <Icon name="settings" size={17} />
@@ -610,7 +646,7 @@ export default function Home() {
             className="model-selector"
             onClick={() => setSettingsOpen(true)}
           >
-            <span>Anguzu</span>
+            <span>ANGUZU</span>
             <b>{styleNames[settings.style]}</b>
             <span className="online-dot" />
             <Icon name="chevron" size={13} />
@@ -644,15 +680,45 @@ export default function Home() {
           {messages.length === 0 ? (
             <div className="welcome">
               <Logo />
+              <div className="welcome-kicker">
+                <span /> Lugbarati Intelligence
+              </div>
               <h1>
                 Mi e'yo ngoni
                 <br />
                 <em>andru?</em>
               </h1>
               <p>
-                Ma ru Anguzu, aza AI Lugbarati niri. Ma afa azo, egata, imbata
+                Ma ru ANGUZU, aza AI Lugbarati niri. Ma afa azo, egata, imbata
                 azini azi fe mini.
               </p>
+              <section className="intelligence-dock" aria-label="ANGUZU Live">
+                <div className="dock-intro">
+                  <span className="dock-live"><i /> LIVE</span>
+                  <strong>ANGUZU Intelligence</strong>
+                  <small>Language, voice and local knowledge, together.</small>
+                </div>
+                <div className="dock-actions">
+                  <button onClick={() => void submit(undefined, "Arua azini Uganda ma e'yo o'diru andru nze ma dri.")}>
+                    <span><Icon name="world" size={18} /></span>
+                    <b>Arua Live</b>
+                    <small>Current affairs</small>
+                  </button>
+                  <button onClick={() => void toggleRecording()}>
+                    <span><Icon name="mic" size={18} /></span>
+                    <b>O'duko</b>
+                    <small>Speak naturally</small>
+                  </button>
+                  <button onClick={() => {
+                    setSettings((value) => ({ ...value, shareLearning: true }));
+                    setSettingsOpen(true);
+                  }}>
+                    <span><Icon name="spark" size={18} /></span>
+                    <b>Imba ANGUZU</b>
+                    <small>Teach a phrase</small>
+                  </button>
+                </div>
+              </section>
               <div className="starter-grid">
                 {starters.map(([title, text], index) => (
                   <button
@@ -701,7 +767,7 @@ export default function Home() {
                   <div className="message-content">
                     <div className="message-head">
                       <strong>
-                        {message.role === "assistant" ? "Anguzu" : "Mi"}
+                        {message.role === "assistant" ? "ANGUZU" : "Mi"}
                       </strong>
                       {message.cached && <span className="cached">Mbele</span>}
                     </div>
@@ -745,21 +811,24 @@ export default function Home() {
               ))}
               {loading && (
                 <article className="message assistant loading-message">
-                  <div className="message-avatar">
-                    <Logo small />
-                  </div>
+                  <div className="message-avatar" aria-hidden="true" />
                   <div className="message-content">
-                    <div className="message-head">
-                      <strong>Anguzu</strong>
-                      <span className="thinking-chip">
-                        <Icon name="brain" size={13} /> {stage}
-                      </span>
-                    </div>
-                    <div className="thinking-line">
-                      <i />
-                      <i />
-                      <i />
-                      <span>{loadingSeconds}s</span>
+                    <div
+                      className="voice-loader"
+                      role="status"
+                      aria-live="polite"
+                      aria-label={`${stage}, ${loadingSeconds} seconds`}
+                    >
+                      <div className="voice-loader-mark" aria-hidden="true">
+                        <span className="voice-loader-orbit" />
+                        <span className="voice-loader-orbit secondary" />
+                        <Logo small />
+                      </div>
+                      <div className="voice-loader-copy">
+                        <strong>ANGUZU</strong>
+                        <span>{stage}</span>
+                      </div>
+                      <time>{loadingSeconds}s</time>
                     </div>
                   </div>
                 </article>
@@ -832,7 +901,7 @@ export default function Home() {
             </div>
           </form>
           <p className="disclaimer">
-            Anguzu eco e'yo onzi 'yo. E'yo amboru ka, 'ba onitani zi.
+            ANGUZU eco e'yo onzi 'yo. E'yo amboru ka, 'ba onitani zi.
           </p>
         </footer>
       </section>
@@ -843,8 +912,8 @@ export default function Home() {
           <section className="settings-modal">
             <header>
               <div>
-                <h2>Edeta Anguzu</h2>
-                <p>Anguzu edeta ekile mini lelerile.</p>
+                <h2>Edeta ANGUZU</h2>
+                <p>ANGUZU edeta ekile mini lelerile.</p>
               </div>
               <button
                 className="ghost-button"
@@ -917,8 +986,8 @@ export default function Home() {
             <div className="settings-section">
               <h3>Afa aza</h3>
               <SettingToggle
-                title="Anguzu imba"
-                detail="Mi ka le, e'yo mini azi Anguzu imbazu."
+                title="ANGUZU imba"
+                detail="Mi ka le, e'yo mini azi ANGUZU imbazu."
                 value={settings.shareLearning}
                 onChange={(value) =>
                   setSettings((item) => ({ ...item, shareLearning: value }))
